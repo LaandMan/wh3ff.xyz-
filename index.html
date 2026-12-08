@@ -1,3 +1,5 @@
+<!DOCTYPE html>
+<html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -72,18 +74,18 @@
     <div class="card">
         <div id="mute-btn" class="audio-ctrl" onclick="toggleAudio()">🔊</div>
         
-          <div class="avatar-container">
+        <div class="avatar-container">
             <img id="avatar" class="avatar" src="https://discordapp.com" alt="Profile pic">
             <div id="status" class="status-dot offline"></div>
         </div>
 
-<div class="header-section">
-    <div class="username">wh3ff</div>
-    <div class="handle">@wh3f</div>
-</div>
+        <div class="header-section">
+            <div class="username">wh3ff</div>
+            <div class="handle">@wh3f</div>
+        </div>
 
-<div id="custom-status" class="custom-status"></div>
-<div id="spotify" class="spotify-card">
+        <div id="custom-status" class="custom-status"></div>
+        <div id="spotify" class="spotify-card">
             <img id="spotify-art" class="spotify-album" src="" alt="Album Art">
             <div class="spotify-info">
                 <div id="spotify-track" class="spotify-track"></div>
@@ -104,14 +106,25 @@
             </a>
             <a href="https://soundcloud.com/fourgonnerbeats" target="_blank" class="link-btn">
                 <img src="./stars.gif" class="stars-decor" alt="icon"> tuff ass beats
+            </a>
             <a href="https://raw.githubusercontent.com/LaandMan/wh3ff.xyz-/refs/heads/main/tuff.png" target="_blank" class="link-btn">
                 <img src="./stars.gif" class="stars-decor" alt="icon"> tuff pic
             </a>
+
+            <!-- FILE SHARE: link deletes 20 min after it's first opened -->
+            <a href="#" class="link-btn" onclick="document.getElementById('up-file').click(); return false;">
+                <img src="./stars.gif" class="stars-decor" alt="icon"> file share
+            </a>
+            <input type="file" id="up-file" style="display:none" onchange="uploadFile()">
+            <div id="up-out" class="text-box" style="display:none; cursor:pointer"></div>
         </div>
     </div>
 
     <script>
         const userId = "530081539220963355";
+        // 👇 CHANGE THIS to your Cloudflare Worker address
+        const WORKER_URL = "https://YOUR-WORKER.workers.dev";
+
         let socket;
         let heartbeatInterval;
 
@@ -148,6 +161,40 @@
             }
         }
 
+        async function uploadFile() {
+            const input = document.getElementById('up-file');
+            const out = document.getElementById('up-out');
+            const f = input.files[0];
+            if (!f) return;
+
+            out.style.display = 'block';
+            out.textContent = 'uploading...';
+
+            try {
+                const r = await fetch(WORKER_URL + '/upload', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': f.type || 'application/octet-stream',
+                        'X-Filename': encodeURIComponent(f.name)
+                    },
+                    body: f
+                });
+                if (r.ok) {
+                    const { link } = await r.json();
+                    out.textContent = link;
+                    out.onclick = () => {
+                        navigator.clipboard.writeText(link);
+                        out.textContent = 'copied!';
+                    };
+                } else {
+                    out.textContent = await r.text();
+                }
+            } catch (e) {
+                out.textContent = 'upload failed';
+            }
+            input.value = '';
+        }
+
         function initWebSocket() {
             socket = new WebSocket("wss://api.lanyard.rest/socket");
 
@@ -176,63 +223,71 @@
             };
         }
 
-function updatePresence(d) {
-    if (!d) return;
+        function updatePresence(d) {
+            if (!d) return;
 
-    // status
-    document.getElementById('status').className =
-        'status-dot ' + (d.discord_status || 'offline');
+            // status
+            document.getElementById('status').className =
+                'status-dot ' + (d.discord_status || 'offline');
 
-    // avatar
-    const avatarImg = document.getElementById('avatar');
+            // avatar
+            const avatarImg = document.getElementById('avatar');
 
-    if (d.discord_user && d.discord_user.avatar) {
-        const ext = d.discord_user.avatar.startsWith('a_') ? 'gif' : 'png';
-        avatarImg.src = `https://cdn.discordapp.com/avatars/${d.discord_user.id}/${d.discord_user.avatar}.${ext}?size=256`;
-    }
+            if (d.discord_user && d.discord_user.avatar) {
+                const ext = d.discord_user.avatar.startsWith('a_') ? 'gif' : 'png';
+                avatarImg.src = `https://cdn.discordapp.com/avatars/${d.discord_user.id}/${d.discord_user.avatar}.${ext}?size=256`;
+            }
 
-    // custom status
-    const cStatusBox = document.getElementById('custom-status');
-    const customAct = d.activities?.find(a => a.type === 4);
+            // custom status
+            const cStatusBox = document.getElementById('custom-status');
+            const customAct = d.activities?.find(a => a.type === 4);
 
-    if (customAct && (customAct.state || customAct.emoji)) {
-        let statusText = '';
+            if (customAct && (customAct.state || customAct.emoji)) {
+                let statusText = '';
 
-        if (customAct.emoji && customAct.emoji.name)
-            statusText += customAct.emoji.name + ' ';
+                if (customAct.emoji && customAct.emoji.name)
+                    statusText += customAct.emoji.name + ' ';
 
-        if (customAct.state)
-            statusText += customAct.state;
+                if (customAct.state)
+                    statusText += customAct.state;
 
-        cStatusBox.textContent = statusText.trim();
-        cStatusBox.style.display = 'block';
-    } else {
-        cStatusBox.style.display = 'none';
-    }
+                cStatusBox.textContent = statusText.trim();
+                cStatusBox.style.display = 'block';
+            } else {
+                cStatusBox.style.display = 'none';
+            }
 
+            // Spotify
+            const spotifyBox = document.getElementById('spotify');
 
-    // Spotify
-    const spotifyBox = document.getElementById('spotify');
+            const spotifyActivity = d.activities?.find(
+                activity => activity.name === "Spotify"
+            );
 
-    const spotifyActivity = d.activities?.find(
-        activity => activity.name === "Spotify"
-    );
+            if (spotifyActivity && d.spotify) {
+                document.getElementById('spotify-art').src = d.spotify.album_art_url || '';
+                document.getElementById('spotify-track').textContent = d.spotify.song || 'Unknown Track';
+                document.getElementById('spotify-artist').textContent = d.spotify.artist || 'Unknown Artist';
 
-    if (spotifyActivity && d.spotify) {
-        document.getElementById('spotify-art').src = d.spotify.album_art_url || '';
-        document.getElementById('spotify-track').textContent = d.spotify.song || 'Unknown Track';
-        document.getElementById('spotify-artist').textContent = d.spotify.artist || 'Unknown Artist';
-
-        const start=d.spotify.timestamps?.start;
-const end=d.spotify.timestamps?.end;
-function upd(){if(start&&end){const now=Date.now();const cur=Math.max(0,now-start);const dur=end-start;const f=t=>`${Math.floor(t/60000)}:${String(Math.floor(t/1000)%60).padStart(2,"0")}`;document.getElementById('spotify-timer').textContent=f(cur)+' / '+f(dur);}
-}
-upd();clearInterval(window.spotifyTimer);window.spotifyTimer=setInterval(upd,1000);
-        spotifyBox.style.display = 'flex';
-    } else {
-        spotifyBox.style.display = 'none';
-    }
-}
-</script>
+                const start = d.spotify.timestamps?.start;
+                const end = d.spotify.timestamps?.end;
+                function upd() {
+                    if (start && end) {
+                        const now = Date.now();
+                        const cur = Math.max(0, now - start);
+                        const dur = end - start;
+                        const f = t => `${Math.floor(t/60000)}:${String(Math.floor(t/1000)%60).padStart(2,"0")}`;
+                        document.getElementById('spotify-timer').textContent = f(cur) + ' / ' + f(dur);
+                    }
+                }
+                upd();
+                clearInterval(window.spotifyTimer);
+                window.spotifyTimer = setInterval(upd, 1000);
+                spotifyBox.style.display = 'flex';
+            } else {
+                spotifyBox.style.display = 'none';
+            }
+        }
+    </script>
 </body>
 </html>
