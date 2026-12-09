@@ -122,7 +122,8 @@
 
     <script>
         const userId = "530081539220963355";
-       const WORKER_URL = "https://share.the-official-landon.workers.dev";
+        // 👇 CHANGE THIS to your Cloudflare Worker address
+        const WORKER_URL = "https://wh3ff.xyz/files";
 
         let socket;
         let heartbeatInterval;
@@ -189,7 +190,10 @@
                     out.textContent = await r.text();
                 }
             } catch (e) {
-                out.textContent = 'upload failed';
+                console.error('Upload error:', e);
+                out.textContent = WORKER_URL.includes('YOUR-WORKER')
+                    ? 'upload failed: WORKER_URL still says YOUR-WORKER, put your real Worker address there'
+                    : 'upload failed: could not reach ' + WORKER_URL + ' (' + e.message + '). Press F12 > Console for details.';
             }
             input.value = '';
         }
