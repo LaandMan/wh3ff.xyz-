@@ -68,6 +68,8 @@
         <source src="./bg-music.mp3" type="audio/mpeg">
     </audio>
     <div class="overlay"></div>
+    <!-- hidden YouTube player (plays the song you're listening to) -->
+    <div style="position:fixed; left:-9999px; top:0; width:200px; height:200px; pointer-events:none;"><div id="yt-player"></div></div>
 
     <div class="click-shield" id="shield" onclick="startSite()">[ Click to Enter ]</div>
 
@@ -123,10 +125,91 @@
     <script>
         const userId = "530081539220963355";
         // 👇 CHANGE THIS to your Cloudflare Worker address
-        const WORKER_URL = "https://share.wh3ff.xyz";
+        const WORKER_URL = "https://share.wh3ff.xyz";   // only used for the optional YouTube music lookup
+        const FILES_URL = "https://files.wh3ff.xyz";           // the file server on your PC
+        const CHUNK = 50 * 1024 * 1024;                        // 50MB per request (Cloudflare caps requests at 100MB)
 
         let socket;
         let heartbeatInterval;
+
+        // ---------- music: plays the YouTube version of your current Spotify song ----------
+        const ENABLE_YT = false;      // set to true once the YouTube lookup is set up on the Worker
+        const SYNC_TO_SPOTIFY = true; // false = always start the song from 0:00
+        let ytPlayer = null, ytReady = false, ytPending = null, ytTrackKey = null, ytPlaying = false;
+        let siteStarted = false, soundOn = true;
+
+        const ytTag = document.createElement('script');
+        ytTag.src = 'https://www.youtube.com/iframe_api';
+        if (ENABLE_YT) document.head.appendChild(ytTag);
+
+        window.onYouTubeIframeAPIReady = () => {
+            ytPlayer = new YT.Player('yt-player', {
+                width: 200,
+                height: 200,
+                playerVars: { playsinline: 1, controls: 0 },
+                events: {
+                    onReady: () => { ytReady = true; playPending(); },
+                    onStateChange: e => {
+                        if (e.data === YT.PlayerState.ENDED) { ytPlaying = false; applyAudio(); }
+                    },
+                    onError: () => { ytPlaying = false; applyAudio(); }
+                }
+            });
+        };
+
+        async function loadTrack(song, artist, start) {
+            if (!ENABLE_YT) return;
+            const key = song + '|' + artist;
+            if (key === ytTrackKey) return;
+            ytTrackKey = key;
+            try {
+                const firstArtist = (artist || '').split(';')[0].trim();
+                const r = await fetch(WORKER_URL + '/yt?q=' + encodeURIComponent(firstArtist + ' ' + song));
+                if (!r.ok) throw new Error('lookup ' + r.status);
+                const { id } = await r.json();
+                if (key !== ytTrackKey) return; // song changed while searching
+                ytPending = { id, start };
+                playPending();
+            } catch (e) {
+                console.log('YouTube lookup failed:', e);
+                ytPlaying = false;
+                applyAudio();
+            }
+        }
+
+        function stopTrack() {
+            ytTrackKey = null;
+            ytPending = null;
+            ytPlaying = false;
+            if (ytReady) ytPlayer.pauseVideo();
+            applyAudio();
+        }
+
+        function playPending() {
+            if (!ytReady || !ytPending || !siteStarted) return;
+            const { id, start } = ytPending;
+            const sec = SYNC_TO_SPOTIFY && start ? Math.max(0, (Date.now() - start) / 1000) : 0;
+            ytPlayer.loadVideoById({ videoId: id, startSeconds: sec });
+            ytPending = null;
+            ytPlaying = true;
+            applyAudio();
+        }
+
+        function applyAudio() {
+            const bg = document.getElementById('bg-audio');
+            document.getElementById('mute-btn').textContent = soundOn ? '🔊' : '🔇';
+            if (!siteStarted) return;
+            if (!soundOn) {
+                bg.pause();
+                if (ytReady) ytPlayer.pauseVideo();
+            } else if (ytPlaying) {
+                bg.pause();
+                if (ytReady) ytPlayer.playVideo();
+            } else {
+                if (ytReady) ytPlayer.pauseVideo();
+                bg.play().catch(err => console.log("Audio fail:", err));
+            }
+        }
 
         initWebSocket();
 
@@ -143,21 +226,23 @@
                 playVideo.catch(err => console.log("Video fail:", err));
             }
             
-            let playAudio = audio.play();
-            if (playAudio !== undefined) {
-                playAudio.catch(err => console.log("Audio fail:", err));
-            }
+            siteStarted = true;
+            playPending();
+            applyAudio();
         }
 
         function toggleAudio() {
-            const audio = document.getElementById('bg-audio');
-            const btn = document.getElementById('mute-btn');
-            if (audio.paused) {
-                audio.play();
-                btn.textContent = '🔊';
-            } else {
-                audio.pause();
-                btn.textContent = '🔇';
+            soundOn = !soundOn;
+            applyAudio();
+        }
+
+        function askKey() {
+            const k = prompt('Premium key?');
+            const out = document.getElementById('up-out');
+            if (k && k.trim()) {
+                localStorage.setItem('up-key', k.trim());
+                out.textContent = 'key saved, pick your file again';
+                out.onclick = null;
             }
         }
 
@@ -168,32 +253,66 @@
             if (!f) return;
 
             out.style.display = 'block';
-            out.textContent = 'uploading...';
+            out.onclick = null;
+            out.textContent = 'starting...';
+
+            let key = '';
+            try { key = (localStorage.getItem('up-key') || '').trim(); } catch (e) {}
+            const H = key ? { 'X-Key': key } : {};
+            const fail = async (r) => Object.assign(new Error(await r.text()), { status: r.status });
 
             try {
-                const r = await fetch(WORKER_URL + '/upload', {
+                const s = await fetch(FILES_URL + '/upload/start', {
                     method: 'POST',
-                    headers: {
-                        'Content-Type': f.type || 'application/octet-stream',
-                        'X-Filename': encodeURIComponent(f.name)
-                    },
-                    body: f
+                    headers: { ...H, 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ name: f.name, type: f.type || 'application/octet-stream', size: f.size })
                 });
-                if (r.ok) {
-                    const { link } = await r.json();
-                    out.textContent = link;
-                    out.onclick = () => {
-                        navigator.clipboard.writeText(link);
-                        out.textContent = 'copied!';
-                    };
-                } else {
-                    out.textContent = await r.text();
+                if (!s.ok) throw await fail(s);
+                const { id } = await s.json();
+
+                for (let off = 0; off < f.size; off += CHUNK) {
+                    const part = f.slice(off, off + CHUNK);
+                    out.textContent = 'uploading ' + Math.round(off / f.size * 100) + '%';
+                    let ok = false, lastErr = '';
+                    for (let tries = 0; tries < 3 && !ok; tries++) {
+                        try {
+                            const r = await fetch(FILES_URL + '/upload/' + id + '?offset=' + off, {
+                                method: 'POST',
+                                headers: { ...H, 'Content-Type': 'application/octet-stream' },
+                                body: part
+                            });
+                            if (r.ok) ok = true;
+                            else {
+                                const t = await r.text();
+                                // chunk already arrived but the reply got lost
+                                if (r.status === 409 && parseInt(t) === off + part.size) ok = true;
+                                else lastErr = t;
+                            }
+                        } catch (e) { lastErr = e.message; }
+                    }
+                    if (!ok) throw new Error(lastErr || 'chunk failed');
                 }
+
+                const fin = await fetch(FILES_URL + '/upload/' + id + '/finish', { method: 'POST', headers: H });
+                if (!fin.ok) throw await fail(fin);
+                const { link } = await fin.json();
+                out.textContent = link;
+                out.onclick = () => {
+                    navigator.clipboard.writeText(link);
+                    out.textContent = 'copied!';
+                };
             } catch (e) {
                 console.error('Upload error:', e);
-                out.textContent = WORKER_URL.includes('YOUR-WORKER')
-                    ? 'upload failed: WORKER_URL still says YOUR-WORKER, put your real Worker address there'
-                    : 'upload failed: could not reach ' + WORKER_URL + ' (' + e.message + '). Press F12 > Console for details.';
+                if (e.status === 402) {
+                    out.textContent = e.message + ' (already paid? click here to enter your key)';
+                    out.onclick = askKey;
+                } else if (e.status === 401) {
+                    try { localStorage.removeItem('up-key'); } catch (x) {}
+                    out.textContent = e.message + ' (click here to enter a different key)';
+                    out.onclick = askKey;
+                } else {
+                    out.textContent = 'upload failed: ' + e.message;
+                }
             }
             input.value = '';
         }
@@ -287,8 +406,10 @@
                 clearInterval(window.spotifyTimer);
                 window.spotifyTimer = setInterval(upd, 1000);
                 spotifyBox.style.display = 'flex';
+                loadTrack(d.spotify.song || '', d.spotify.artist || '', start);
             } else {
                 spotifyBox.style.display = 'none';
+                stopTrack();
             }
         }
     </script>
